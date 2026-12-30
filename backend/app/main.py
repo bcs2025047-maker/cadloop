@@ -1,15 +1,23 @@
 ﻿from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.api.routes import router as cad_router
 
 app = FastAPI(
-    title="Cadloop API",
-    description="AI-powered CAD generation platform",
-    version="0.1.0"
+    title="CadLoop API",
+    description="Closed-loop multimodal text/sketch-to-CAD engine",
+    version="0.1.0",
 )
 
-@app.get("/")
-async def root():
-    return {"message": "Cadloop API is running"}
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
-@app.get("/health")
-async def health():
-    return {"status": "healthy"}
+app.include_router(cad_router)
