@@ -1,16 +1,23 @@
 import base64
 import json
+import os
 import re
 import time
 from pathlib import Path
 
 from google import genai
 from google.genai import types
-from openai import APIConnectionError, APITimeoutError, OpenAI, RateLimitError
+from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
 from PIL import Image
 
 from app.core.config import settings
 from app.schemas.cad import CriticVerdict
+
+_DAILY_QUOTA_MARKERS = (
+    "GenerateRequestsPerDay",
+    "requests per day",
+    "PerDay",
+)
 
 _RETRYABLE_GEMINI_MARKERS = (
     "429",
@@ -22,6 +29,8 @@ _RETRYABLE_GEMINI_MARKERS = (
     "Connection",
     "timed out",
 )
+
+_RETRYABLE_OPENROUTER_STATUS_CODES = {408, 429, 500, 502, 503, 504}
 
 
 def _extract_python_code(text: str) -> str:
@@ -54,11 +63,19 @@ class VLMClient:
             OpenAI(
                 base_url="https://openrouter.ai/api/v1",
                 api_key=settings.openrouter_api_key,
-                timeout=60.0,
+                timeout=90.0,
                 max_retries=0,  # Handle retries explicitly below for clear logging
             )
             if settings.openrouter_api_key
             else None
+        )
+        skip_gemini = os.getenv("SKIP_GEMINI", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+        }
+        self._gemini_disabled_reason: str | None = (
+            "SKIP_GEMINI enabled" if skip_gemini else None
         )
 
     def _call_gemini(
@@ -93,10 +110,18 @@ class VLMClient:
                 return text
             except Exception as exc:
                 err_str = str(exc)
+                if any(m in err_str for m in _DAILY_QUOTA_MARKERS):
+                    self._gemini_disabled_reason = "daily quota exhausted"
+                    print("[VLM] Gemini daily quota exhausted. Disabling Gemini for this run.")
+                    raise
+
                 is_retryable = any(m in err_str for m in _RETRYABLE_GEMINI_MARKERS)
                 if is_retryable and attempt < max_attempts - 1:
                     wait = 4 * (2**attempt)  # 4s, 8s, 16s
-                    print(f"[VLM] Gemini transient error ({err_str[:120]}). Retrying in {wait}s...")
+                    print(
+                        f"[VLM] Gemini transient error ({err_str[:120]}). "
+                        f"Retrying in {wait}s..."
+                    )
                     time.sleep(wait)
                     continue
                 raise
@@ -119,7 +144,7 @@ class VLMClient:
                 )
                 img_count += 1
 
-        max_attempts = 3
+        max_attempts = 4
         for attempt in range(max_attempts):
             try:
                 print(
@@ -137,10 +162,24 @@ class VLMClient:
                 text = resp.choices[0].message.content or ""
                 print("[VLM] OpenRouter OK.")
                 return text
-            except (APIConnectionError, APITimeoutError, RateLimitError) as exc:
+            except (APIConnectionError, APITimeoutError) as exc:
                 if attempt < max_attempts - 1:
-                    wait = 3 * (2**attempt)  # 3s, 6s
-                    print(f"[VLM] OpenRouter transient error ({exc}). Retrying in {wait}s...")
+                    wait = 4 * (2**attempt)  # 4s, 8s, 16s
+                    print(
+                        f"[VLM] OpenRouter connection error ({str(exc)[:140]}). "
+                        f"Retrying in {wait}s..."
+                    )
+                    time.sleep(wait)
+                    continue
+                raise
+            except APIStatusError as exc:
+                is_retryable = exc.status_code in _RETRYABLE_OPENROUTER_STATUS_CODES
+                if is_retryable and attempt < max_attempts - 1:
+                    wait = 4 * (2**attempt)  # 4s, 8s, 16s
+                    print(
+                        f"[VLM] OpenRouter HTTP {exc.status_code} ({str(exc)[:140]}). "
+                        f"Retrying in {wait}s..."
+                    )
                     time.sleep(wait)
                     continue
                 raise
@@ -149,6 +188,10 @@ class VLMClient:
         self, system_prompt: str, user_prompt: str, image_paths: list[Path] | None = None
     ) -> str:
         imgs = image_paths or []
+        if self._gemini_disabled_reason:
+            print(f"[VLM] Skipping Gemini ({self._gemini_disabled_reason}). Using OpenRouter...")
+            return self._call_openrouter(system_prompt, user_prompt, imgs)
+
         try:
             return self._call_gemini(system_prompt, user_prompt, imgs)
         except Exception as exc:

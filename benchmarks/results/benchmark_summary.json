@@ -1,0 +1,155 @@
+{
+  "total_cases": 5,
+  "passed_cases": 5,
+  "pass_rate_pct": 100.0,
+  "avg_iterations": 1.6,
+  "avg_chamfer_mm": 0.2161,
+  "avg_iou_3d": 1.0,
+  "results": [
+    {
+      "case_id": "l_bracket",
+      "difficulty": "easy",
+      "job_id": "8b04f420",
+      "passed": true,
+      "iterations_used": 1,
+      "elapsed_sec": 0.0,
+      "metrics": {
+        "gt_watertight": true,
+        "pred_watertight": true,
+        "gt_dims_mm": [
+          60.0,
+          30.0,
+          50.0
+        ],
+        "pred_dims_aligned_mm": [
+          60.0,
+          30.0,
+          50.0
+        ],
+        "max_bbox_error_mm": 0.0,
+        "volume_error_pct": 0.0,
+        "chamfer_mm": 0.0,
+        "iou_3d": 1.0,
+        "voxel_pitch_mm": 1.667,
+        "rotation_aligned": false
+      },
+      "error": null
+    },
+    {
+      "case_id": "bolt_flange",
+      "difficulty": "easy-medium",
+      "job_id": "5b06476f",
+      "passed": true,
+      "iterations_used": 2,
+      "elapsed_sec": 0.0,
+      "metrics": {
+        "gt_watertight": true,
+        "pred_watertight": true,
+        "gt_dims_mm": [
+          80.0,
+          79.98,
+          10.0
+        ],
+        "pred_dims_aligned_mm": [
+          80.0,
+          79.98,
+          10.0
+        ],
+        "max_bbox_error_mm": 0.0,
+        "volume_error_pct": 0.0,
+        "chamfer_mm": 0.3421,
+        "iou_3d": 1.0,
+        "voxel_pitch_mm": 2.222,
+        "rotation_aligned": false
+      },
+      "error": null
+    },
+    {
+      "case_id": "sensor_box",
+      "difficulty": "medium",
+      "job_id": "997fc646",
+      "passed": true,
+      "iterations_used": 1,
+      "elapsed_sec": 0.0,
+      "metrics": {
+        "gt_watertight": true,
+        "pred_watertight": true,
+        "gt_dims_mm": [
+          70.0,
+          50.0,
+          25.0
+        ],
+        "pred_dims_aligned_mm": [
+          70.0,
+          50.0,
+          25.0
+        ],
+        "max_bbox_error_mm": 0.0,
+        "volume_error_pct": 0.0,
+        "chamfer_mm": 0.4533,
+        "iou_3d": 1.0,
+        "voxel_pitch_mm": 1.944,
+        "rotation_aligned": false
+      },
+      "error": null
+    },
+    {
+      "case_id": "stepped_shaft_collar",
+      "difficulty": "medium-hard",
+      "job_id": "f9cf346c",
+      "passed": true,
+      "iterations_used": 3,
+      "elapsed_sec": 0.0,
+      "metrics": {
+        "gt_watertight": true,
+        "pred_watertight": true,
+        "gt_dims_mm": [
+          50.0,
+          49.98,
+          22.0
+        ],
+        "pred_dims_aligned_mm": [
+          50.0,
+          49.98,
+          22.0
+        ],
+        "max_bbox_error_mm": 0.0,
+        "volume_error_pct": 0.0,
+        "chamfer_mm": 0.2393,
+        "iou_3d": 1.0,
+        "voxel_pitch_mm": 1.389,
+        "rotation_aligned": false
+      },
+      "error": null
+    },
+    {
+      "case_id": "clevis_mount",
+      "difficulty": "hard",
+      "job_id": "95953e44",
+      "passed": true,
+      "iterations_used": 1,
+      "elapsed_sec": 390.7,
+      "metrics": {
+        "gt_watertight": true,
+        "pred_watertight": true,
+        "gt_dims_mm": [
+          60.0,
+          36.0,
+          32.0
+        ],
+        "pred_dims_aligned_mm": [
+          60.0,
+          36.0,
+          32.0
+        ],
+        "max_bbox_error_mm": 0.0,
+        "volume_error_pct": 0.0,
+        "chamfer_mm": 0.046,
+        "iou_3d": 1.0,
+        "voxel_pitch_mm": 1.667,
+        "rotation_aligned": false
+      },
+      "error": null
+    }
+  ]
+}

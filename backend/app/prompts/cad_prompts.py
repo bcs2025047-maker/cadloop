@@ -9,6 +9,11 @@ STRICT RULES:
    cq.exporters.export(result, "output.stl")
    cq.exporters.export(result, "output.step")
 6. Do NOT use show_object(), print(), or any GUI calls.
+7. Workplane.fillet(radius) and Workplane.chamfer(length) take ONLY ONE numeric argument. NEVER pass edges or selectors as a second argument; always chain .edges(...).fillet(r).
+8. Workplane has NO .selectEdges() method. Always use .edges("...") to select edges.
+9. Inside string selectors, use ONLY CadQuery tokens such as |X, |Y, |Z, #Z, >X, <X, >Y, <Y, >Z, <Z combined with and/or/not (e.g., .edges(">Z and |X")). Do NOT write Python comparisons like Y > 0 or Z == 32 inside selector strings.
+10. For coordinate-based edge selection, use cq.selectors.NearestToPointSelector((x, y, z)) or cq.selectors.BoxSelector((x0, y0, z0), (x1, y1, z1)).
+11. For trig or math helpers (radians, cos, sin), add import math and use math.* — NEVER cq.math.
 """
 
 CRITIC_SYSTEM_PROMPT = """You are a strict mechanical CAD quality-control inspector.
