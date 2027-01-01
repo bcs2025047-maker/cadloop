@@ -640,3 +640,100 @@ textarea:focus {
     transform: rotate(360deg);
   }
 }
+/* Phase 5: SSE live pipeline timeline */
+.btn-cancel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.12);
+  color: #fca5a5;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn-cancel:hover {
+  background: rgba(239, 68, 68, 0.22);
+}
+
+.stream-panel {
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  background: rgba(15, 23, 42, 0.55);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.stream-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.stream-header .label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.stream-status {
+  font-size: 12px;
+  color: #93c5fd;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.stream-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.stream-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: #cbd5e1;
+}
+
+.stream-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: #60a5fa;
+}
+
+.stream-row.ok .stream-dot {
+  background: #34d399;
+}
+
+.stream-row.warn .stream-dot {
+  background: #fbbf24;
+}
+
+.stream-row.fail .stream-dot {
+  background: #f87171;
+}
+
+.stream-label {
+  flex: 1;
+}
+
+.stream-time {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: #94a3b8;
+  font-size: 11px;
+}

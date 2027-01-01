@@ -1,12 +1,22 @@
 import json
 import subprocess
+import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from app.core.config import settings
 from app.core.vlm_client import VLMClient
 from app.prompts.cad_prompts import CODER_SYSTEM_PROMPT, CRITIC_SYSTEM_PROMPT
 from app.schemas.cad import GenerationResult, IterationLog
+
+EventCallback = Callable[[dict[str, Any]], None]
+
+
+def _emit(on_event: EventCallback | None, event: dict[str, Any]) -> None:
+    if on_event is not None:
+        on_event(event)
 
 
 class CadOrchestrator:
@@ -41,7 +51,11 @@ class CadOrchestrator:
         }
 
     def generate(
-        self, prompt: str, sketch_path: Path | None = None, max_iterations: int | None = None
+        self,
+        prompt: str,
+        sketch_path: Path | None = None,
+        max_iterations: int | None = None,
+        on_event: EventCallback | None = None,
     ) -> GenerationResult:
         job_id = uuid.uuid4().hex[:8]
         job_dir = settings.artifacts_dir / f"job_{job_id}"
@@ -53,10 +67,34 @@ class CadOrchestrator:
         feedback_history = ""
         final_stl = final_step = final_png = None
 
+        _emit(
+            on_event,
+            {
+                "type": "job_started",
+                "job_id": job_id,
+                "max_iters": max_iters,
+            },
+        )
+
         for i in range(1, max_iters + 1):
             print(f"\n[Job {job_id}] === Iteration {i}/{max_iters} ===")
             iter_dir = job_dir / f"iter_{i}"
             iter_dir.mkdir(parents=True, exist_ok=True)
+
+            _emit(
+                on_event,
+                {
+                    "type": "iter_started",
+                    "job_id": job_id,
+                    "iter": i,
+                    "max_iters": max_iters,
+                    "message": (
+                        "Generating initial CadQuery script..."
+                        if i == 1
+                        else "Repairing CadQuery script from previous feedback..."
+                    ),
+                },
+            )
 
             # 1. Coder VLM generates or repairs CadQuery code
             if i == 1:
@@ -69,13 +107,45 @@ class CadOrchestrator:
                     "Return the complete corrected CadQuery script."
                 )
 
+            _emit(
+                on_event,
+                {
+                    "type": "vlm_coder_started",
+                    "job_id": job_id,
+                    "iter": i,
+                    "max_iters": max_iters,
+                },
+            )
+            t0 = time.perf_counter()
             current_code = self.vlm.generate_cad_code(
                 CODER_SYSTEM_PROMPT, coder_prompt, sketch_path=sketch_path
             )
+            coder_elapsed = round(time.perf_counter() - t0, 1)
             (iter_dir / "part.py").write_text(current_code, encoding="utf-8")
 
+            _emit(
+                on_event,
+                {
+                    "type": "vlm_coder_done",
+                    "job_id": job_id,
+                    "iter": i,
+                    "code": current_code,
+                    "elapsed_s": coder_elapsed,
+                },
+            )
+
             # 2. Execute & validate in isolated Docker sandbox
+            _emit(
+                on_event,
+                {
+                    "type": "sandbox_started",
+                    "job_id": job_id,
+                    "iter": i,
+                },
+            )
+            t0 = time.perf_counter()
             sandbox_res = self._run_sandbox(iter_dir)
+            sandbox_elapsed = round(time.perf_counter() - t0, 1)
             status = sandbox_res.get("status", "COMPILE_ERROR")
 
             if status == "COMPILE_ERROR":
@@ -83,19 +153,44 @@ class CadOrchestrator:
                 print(f"[Job {job_id}] Compile Error: {err[:200]}")
                 feedback_history = f"Python/CadQuery execution error:\n{err}"
                 logs.append(IterationLog(iteration=i, status="COMPILE_ERROR", feedback=err))
+                _emit(
+                    on_event,
+                    {
+                        "type": "sandbox_error",
+                        "job_id": job_id,
+                        "iter": i,
+                        "status": "COMPILE_ERROR",
+                        "error": err,
+                        "dimensions_mm": None,
+                        "elapsed_s": sandbox_elapsed,
+                    },
+                )
                 continue
 
             if status == "GEOMETRY_ERROR":
                 issues = "; ".join(sandbox_res.get("issues", []))
+                dims = sandbox_res.get("dimensions_mm")
                 print(f"[Job {job_id}] Geometry Error: {issues}")
                 feedback_history = f"Geometry validation failed: {issues}"
                 logs.append(
                     IterationLog(
                         iteration=i,
                         status="GEOMETRY_ERROR",
-                        dimensions_mm=sandbox_res.get("dimensions_mm"),
+                        dimensions_mm=dims,
                         feedback=issues,
                     )
+                )
+                _emit(
+                    on_event,
+                    {
+                        "type": "sandbox_error",
+                        "job_id": job_id,
+                        "iter": i,
+                        "status": "GEOMETRY_ERROR",
+                        "error": issues,
+                        "dimensions_mm": dims,
+                        "elapsed_s": sandbox_elapsed,
+                    },
                 )
                 continue
 
@@ -106,13 +201,50 @@ class CadOrchestrator:
             final_step = str(iter_dir / "output.step") if (iter_dir / "output.step").exists() else None
             final_png = str(multiview_path)
 
+            _emit(
+                on_event,
+                {
+                    "type": "sandbox_compiled",
+                    "job_id": job_id,
+                    "iter": i,
+                    "stl_path": final_stl,
+                    "step_path": final_step,
+                    "multiview_path": final_png,
+                    "dimensions_mm": dims,
+                    "elapsed_s": sandbox_elapsed,
+                },
+            )
+
             critic_prompt = (
                 f"User requirements:\n{prompt}\n\n"
                 f"Measured STL bounding box (mm): {dims}\n"
                 f"Current CadQuery code:\n```python\n{current_code}\n```"
             )
+            _emit(
+                on_event,
+                {
+                    "type": "vlm_critic_started",
+                    "job_id": job_id,
+                    "iter": i,
+                },
+            )
+            t0 = time.perf_counter()
             verdict = self.vlm.critique_render(
                 CRITIC_SYSTEM_PROMPT, critic_prompt, render_path=multiview_path, sketch_path=sketch_path
+            )
+            critic_elapsed = round(time.perf_counter() - t0, 1)
+
+            _emit(
+                on_event,
+                {
+                    "type": "vlm_critic_done",
+                    "job_id": job_id,
+                    "iter": i,
+                    "passed": verdict.passed,
+                    "visual_defects": verdict.visual_defects,
+                    "suggested_code_fix": verdict.suggested_code_fix,
+                    "elapsed_s": critic_elapsed,
+                },
             )
 
             if verdict.passed:

@@ -1,6 +1,6 @@
-
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
+  Activity,
   AlertTriangle,
   Box,
   Check,
@@ -11,14 +11,17 @@ import {
   Image as ImageIcon,
   Loader2,
   Sparkles,
+  Square,
   XCircle,
 } from "lucide-react";
 import { SketchPad } from "./components/SketchPad";
 import { STLViewer } from "./components/STLViewer";
 import type {
+  CadStreamEvent,
   GenerationResult,
   HealthResponse,
   IterationStatus,
+  StreamTimelineItem,
 } from "./types";
 
 const API_BASE = import.meta.env.VITE_API_BASE ?? "";
@@ -51,6 +54,18 @@ function statusMeta(status: IterationStatus) {
   }
 }
 
+function parseSseBlock(block: string): CadStreamEvent | null {
+  const dataLines: string[] = [];
+  for (const line of block.split("\n")) {
+    if (!line || line.startsWith(":")) continue;
+    if (line.startsWith("data:")) {
+      dataLines.push(line.startsWith("data: ") ? line.slice(6) : line.slice(5));
+    }
+  }
+  if (dataLines.length === 0) return null;
+  return JSON.parse(dataLines.join("\n")) as CadStreamEvent;
+}
+
 export default function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthError, setHealthError] = useState(false);
@@ -61,12 +76,26 @@ export default function App() {
 
   const [isGenerating, setIsGenerating] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [streamStatus, setStreamStatus] = useState<string | null>(null);
+  const [timeline, setTimeline] = useState<StreamTimelineItem[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   const [result, setResult] = useState<GenerationResult | null>(null);
   const [selectedIter, setSelectedIter] = useState<number>(1);
   const [activeTab, setActiveTab] = useState<"3d" | "multiview" | "code">("3d");
   const [copied, setCopied] = useState(false);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const nextTimelineIdRef = useRef(1);
+
+  const pushTimeline = (
+    label: string,
+    tone: StreamTimelineItem["tone"],
+    elapsed_s?: number
+  ) => {
+    const id = nextTimelineIdRef.current++;
+    setTimeline((prev) => [...prev, { id, label, tone, elapsed_s }]);
+  };
 
   useEffect(() => {
     fetch(`${API_BASE}/api/health`)
@@ -79,6 +108,10 @@ export default function App() {
         setHealthError(false);
       })
       .catch(() => setHealthError(true));
+
+    return () => {
+      abortRef.current?.abort();
+    };
   }, []);
 
   useEffect(() => {
@@ -93,13 +126,188 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [isGenerating]);
 
+  const handleCancel = () => {
+    abortRef.current?.abort();
+  };
+
   const handleGenerate = async () => {
     if (prompt.trim().length < 5) {
       setError("Please enter a prompt of at least 5 characters.");
       return;
     }
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setIsGenerating(true);
     setError(null);
+    setTimeline([]);
+    setStreamStatus("Connecting to stream…");
+    nextTimelineIdRef.current = 1;
+
+    // Local refs avoid stale React state closures across SSE frames
+    const iterMultiviews = new Map<number, string | null>();
+    let lastDims: Record<string, number> | null = null;
+    let hasCompiledStl = false;
+    let gotTerminalEvent = false;
+
+    const handleEvent = (ev: CadStreamEvent) => {
+      switch (ev.type) {
+        case "job_started":
+          setResult({
+            job_id: ev.job_id,
+            passed: false,
+            iterations_used: 0,
+            final_code: "",
+            stl_path: null,
+            step_path: null,
+            multiview_path: null,
+            logs: [],
+          });
+          setSelectedIter(1);
+          setStreamStatus(`Job ${ev.job_id} started (max ${ev.max_iters} iters)`);
+          pushTimeline(`Job ${ev.job_id} started`, "info");
+          break;
+
+        case "iter_started":
+          lastDims = null;
+          setSelectedIter(ev.iter);
+          setStreamStatus(`Iter ${ev.iter}/${ev.max_iters} · ${ev.message}`);
+          pushTimeline(`Iteration ${ev.iter}/${ev.max_iters} — ${ev.message}`, "info");
+          break;
+
+        case "vlm_coder_started":
+          setStreamStatus(`Iter ${ev.iter}/${ev.max_iters} · Coder VLM writing CadQuery…`);
+          break;
+
+        case "vlm_coder_done":
+          setResult((prev) =>
+            prev
+              ? { ...prev, final_code: ev.code, iterations_used: ev.iter }
+              : prev
+          );
+          if (!hasCompiledStl) {
+            setActiveTab("code");
+          }
+          pushTimeline(`Iter ${ev.iter} Coder VLM returned script`, "ok", ev.elapsed_s);
+          break;
+
+        case "sandbox_started":
+          setStreamStatus(`Iter ${ev.iter} · Compiling & rendering in Docker…`);
+          break;
+
+        case "sandbox_error":
+          lastDims = ev.dimensions_mm;
+          setResult((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  iterations_used: ev.iter,
+                  logs: [
+                    ...prev.logs,
+                    {
+                      iteration: ev.iter,
+                      status: ev.status,
+                      dimensions_mm: ev.dimensions_mm,
+                      feedback: ev.error,
+                      multiview_path: null,
+                    },
+                  ],
+                }
+              : prev
+          );
+          pushTimeline(
+            `Iter ${ev.iter} ${ev.status === "GEOMETRY_ERROR" ? "Geometry Error" : "Compile Error"}`,
+            "fail",
+            ev.elapsed_s
+          );
+          break;
+
+        case "sandbox_compiled":
+          lastDims = ev.dimensions_mm;
+          iterMultiviews.set(ev.iter, ev.multiview_url);
+          if (ev.stl_url) {
+            hasCompiledStl = true;
+            setActiveTab("3d");
+          }
+          setResult((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  iterations_used: ev.iter,
+                  stl_path: ev.stl_url,
+                  step_path: ev.step_url,
+                  multiview_path: ev.multiview_url,
+                }
+              : prev
+          );
+          pushTimeline(
+            `Iter ${ev.iter} Docker compiled & rendered`,
+            "ok",
+            ev.elapsed_s
+          );
+          break;
+
+        case "vlm_critic_started":
+          setStreamStatus(`Iter ${ev.iter} · Critic VLM inspecting 2×2 render…`);
+          break;
+
+        case "vlm_critic_done": {
+          const feedback = ev.passed
+            ? "Passed visual and geometric inspection."
+            : `Visual defects: ${ev.visual_defects.join("; ")}${
+                ev.suggested_code_fix ? `\nSuggested fix: ${ev.suggested_code_fix}` : ""
+              }`;
+          const mvUrl = iterMultiviews.get(ev.iter) ?? null;
+          setResult((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  iterations_used: ev.iter,
+                  passed: ev.passed,
+                  logs: [
+                    ...prev.logs,
+                    {
+                      iteration: ev.iter,
+                      status: ev.passed ? "PASSED" : "VISUAL_FAIL",
+                      dimensions_mm: lastDims,
+                      feedback,
+                      multiview_path: mvUrl,
+                    },
+                  ],
+                }
+              : prev
+          );
+          pushTimeline(
+            `Iter ${ev.iter} Critic ${ev.passed ? "PASSED" : "requested fix"}`,
+            ev.passed ? "ok" : "warn",
+            ev.elapsed_s
+          );
+          break;
+        }
+
+        case "job_completed":
+          gotTerminalEvent = true;
+          setResult(ev.result);
+          setSelectedIter(ev.result.iterations_used || 1);
+          setActiveTab(ev.result.stl_path ? "3d" : "code");
+          setStreamStatus(null);
+          pushTimeline(
+            ev.result.passed ? "Completed — PASSED" : "Completed — max iterations reached",
+            ev.result.passed ? "ok" : "warn"
+          );
+          break;
+
+        case "job_error":
+          gotTerminalEvent = true;
+          setError(ev.error);
+          setStreamStatus(null);
+          pushTimeline(`Job failed: ${ev.error}`, "fail");
+          break;
+      }
+    };
+
     try {
       const form = new FormData();
       form.append("prompt", prompt.trim());
@@ -108,27 +316,66 @@ export default function App() {
         form.append("sketch", sketchFile);
       }
 
-      const res = await fetch(`${API_BASE}/api/generate`, {
+      const res = await fetch(`${API_BASE}/api/generate/stream`, {
         method: "POST",
         body: form,
+        signal: controller.signal,
       });
       if (!res.ok) {
         const body = await res.text();
         throw new Error(`HTTP ${res.status}: ${body.slice(0, 240)}`);
       }
-      const data = (await res.json()) as GenerationResult;
-      setResult(data);
-      setSelectedIter(data.iterations_used || 1);
-      setActiveTab(data.stl_path ? "3d" : "code");
+      if (!res.body) {
+        throw new Error("Streaming response body is unavailable in this browser.");
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+
+        let boundary = buffer.indexOf("\n\n");
+        while (boundary !== -1) {
+          const rawBlock = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          const ev = parseSseBlock(rawBlock);
+          if (ev) handleEvent(ev);
+          boundary = buffer.indexOf("\n\n");
+        }
+      }
+
+      buffer += decoder.decode().replace(/\r\n/g, "\n");
+      if (buffer.trim()) {
+        const ev = parseSseBlock(buffer);
+        if (ev) handleEvent(ev);
+      }
+
+      if (!gotTerminalEvent && !controller.signal.aborted) {
+        setError("Stream ended unexpectedly before job completed.");
+      }
     } catch (err) {
-      setError((err as Error).message || "Generation failed.");
+      if ((err as Error).name === "AbortError") {
+        pushTimeline("Stream stopped in browser (active backend call finishes)", "warn");
+      } else {
+        setError((err as Error).message || "Generation failed.");
+      }
     } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+      setStreamStatus(null);
       setIsGenerating(false);
     }
   };
 
   const handleLoadSample = async () => {
     setError(null);
+    setTimeline([]);
+    setStreamStatus(null);
     try {
       const base = `${API_BASE}/api/artifacts/8b04f420/iter_1`;
       const [metaRes, codeRes] = await Promise.all([
@@ -260,6 +507,7 @@ export default function App() {
               <select
                 value={maxIterations}
                 onChange={(e) => setMaxIterations(Number(e.target.value))}
+                disabled={isGenerating}
               >
                 {[1, 2, 3, 4, 5].map((n) => (
                   <option key={n} value={n}>
@@ -278,7 +526,7 @@ export default function App() {
               {isGenerating ? (
                 <>
                   <Loader2 size={16} className="spin" />
-                  Running loop… {elapsedSec}s
+                  Running… {elapsedSec}s
                 </>
               ) : (
                 <>
@@ -287,7 +535,45 @@ export default function App() {
                 </>
               )}
             </button>
+
+            {isGenerating && (
+              <button
+                type="button"
+                className="btn-cancel"
+                onClick={handleCancel}
+                title="Stop listening to stream"
+              >
+                <Square size={13} />
+                Stop
+              </button>
+            )}
           </div>
+
+          {(streamStatus || timeline.length > 0) && (
+            <div className="stream-panel">
+              <div className="stream-header">
+                <span className="label">
+                  <Activity size={13} /> Live Pipeline
+                </span>
+                {streamStatus && (
+                  <span className="stream-status">{streamStatus}</span>
+                )}
+              </div>
+              {timeline.length > 0 && (
+                <ul className="stream-list">
+                  {timeline.map((item) => (
+                    <li key={item.id} className={`stream-row ${item.tone}`}>
+                      <span className="stream-dot" />
+                      <span className="stream-label">{item.label}</span>
+                      {typeof item.elapsed_s === "number" && (
+                        <span className="stream-time">{item.elapsed_s}s</span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
 
           {error && <div className="error-banner">{error}</div>}
 
@@ -295,13 +581,22 @@ export default function App() {
             <div className="logs-section">
               <div className="logs-header">
                 <span className="label">
-                  Job <code>{result.job_id}</code> · {result.iterations_used}{" "}
-                  iter
+                  Job <code>{result.job_id}</code> · {result.iterations_used} iter
                 </span>
                 <span
-                  className={`badge ${result.passed ? "badge-pass" : "badge-fail"}`}
+                  className={`badge ${
+                    result.passed
+                      ? "badge-pass"
+                      : isGenerating
+                        ? "badge-warn"
+                        : "badge-fail"
+                  }`}
                 >
-                  {result.passed ? "PASSED" : "MAX ITERS REACHED"}
+                  {result.passed
+                    ? "PASSED"
+                    : isGenerating
+                      ? "RUNNING"
+                      : "MAX ITERS REACHED"}
                 </span>
               </div>
 
