@@ -14,6 +14,8 @@ STRICT RULES:
 9. Inside string selectors, use ONLY CadQuery tokens such as |X, |Y, |Z, #Z, >X, <X, >Y, <Y, >Z, <Z combined with and/or/not (e.g., .edges(">Z and |X")). Do NOT write Python comparisons like Y > 0 or Z == 32 inside selector strings.
 10. For coordinate-based edge selection, use cq.selectors.NearestToPointSelector((x, y, z)) or cq.selectors.BoxSelector((x0, y0, z0), (x1, y1, z1)).
 11. For trig or math helpers (radians, cos, sin), add import math and use math.* — NEVER cq.math.
+12. Avoid unioning overlapping solids that share identical outer faces or pre-applied fillets (e.g., overlapping base plates at the same Z/X bounds). Build the full base footprint as one extrusion, overlap added bosses/arches by ~1 mm into the base interior, and fillet outer edges without duplicating fillets on hidden shared faces.
+13. Always start through-cuts at least 1 mm outside the solid and extrude past the opposite face by at least 1 mm (never flush with Z=0 or an outer face) to prevent non-manifold slivers.
 """
 
 CRITIC_SYSTEM_PROMPT = """You are a strict mechanical CAD quality-control inspector.
