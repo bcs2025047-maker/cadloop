@@ -1,7 +1,13 @@
 # Cadloop
 
 AI-powered CAD generation platform.
+## Showcase
 
+![CadLoop 3D Workbench UI](docs/workbench_ui.png)
+
+| Clevis Mount (`job_95953e44`, iter 1) | Stepped Shaft Collar (`job_f9cf346c`, iter 3) |
+| :---: | :---: |
+| ![Clevis Mount Multi-View](docs/clevis_mount_multiview.png) | ![Stepped Shaft Collar Multi-View](docs/stepped_shaft_collar_multiview.png) |
 ## Architecture
 
 - Backend: FastAPI
