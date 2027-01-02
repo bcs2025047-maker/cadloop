@@ -2,7 +2,10 @@ export type IterationStatus =
   | "COMPILE_ERROR"
   | "GEOMETRY_ERROR"
   | "VISUAL_FAIL"
-  | "PASSED";
+  | "PASSED"
+  | "COMPILED";
+
+export type JobSummaryStatus = "PASSED" | "COMPILED" | "FAILED" | "INCOMPLETE";
 
 export interface IterationLog {
   iteration: number;
@@ -21,6 +24,24 @@ export interface GenerationResult {
   step_path: string | null;
   multiview_path: string | null;
   logs: IterationLog[];
+  prompt?: string | null;
+  parent_job_id?: string | null;
+  created_at?: string | null;
+}
+
+export interface JobSummary {
+  job_id: string;
+  status: JobSummaryStatus;
+  iterations_used: number;
+  latest_iter: number;
+  prompt: string | null;
+  parent_job_id: string | null;
+  created_at: string;
+  dimensions_mm: Record<string, number> | null;
+  has_stl: boolean;
+  has_step: boolean;
+  has_code: boolean;
+  latest_multiview_url: string | null;
 }
 
 export interface HealthResponse {
@@ -30,7 +51,12 @@ export interface HealthResponse {
 }
 
 export type CadStreamEvent =
-  | { type: "job_started"; job_id: string; max_iters: number }
+  | {
+      type: "job_started";
+      job_id: string;
+      max_iters: number;
+      parent_job_id?: string | null;
+    }
   | {
       type: "iter_started";
       job_id: string;

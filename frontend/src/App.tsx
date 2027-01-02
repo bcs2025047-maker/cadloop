@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -8,10 +8,14 @@ import {
   Code2,
   Copy,
   Download,
+  History,
   Image as ImageIcon,
   Loader2,
+  Pencil,
+  RefreshCw,
   Sparkles,
   Square,
+  X,
   XCircle,
 } from "lucide-react";
 import { SketchPad } from "./components/SketchPad";
@@ -21,6 +25,8 @@ import type {
   GenerationResult,
   HealthResponse,
   IterationStatus,
+  JobSummary,
+  JobSummaryStatus,
   StreamTimelineItem,
 } from "./types";
 
@@ -45,6 +51,8 @@ function statusMeta(status: IterationStatus) {
   switch (status) {
     case "PASSED":
       return { label: "Passed", cls: "badge-pass", Icon: CheckCircle2 };
+    case "COMPILED":
+      return { label: "Compiled", cls: "badge-info", Icon: CheckCircle2 };
     case "VISUAL_FAIL":
       return { label: "Visual Fail", cls: "badge-warn", Icon: AlertTriangle };
     case "GEOMETRY_ERROR":
@@ -52,6 +60,30 @@ function statusMeta(status: IterationStatus) {
     default:
       return { label: "Compile Error", cls: "badge-fail", Icon: XCircle };
   }
+}
+
+function jobBadgeMeta(status: JobSummaryStatus) {
+  switch (status) {
+    case "PASSED":
+      return { label: "PASSED", cls: "badge-pass" };
+    case "COMPILED":
+      return { label: "COMPILED", cls: "badge-info" };
+    case "FAILED":
+      return { label: "FAILED", cls: "badge-fail" };
+    default:
+      return { label: "PARTIAL", cls: "badge-warn" };
+  }
+}
+
+function formatShortTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
 
 function parseSseBlock(block: string): CadStreamEvent | null {
@@ -80,6 +112,13 @@ export default function App() {
   const [timeline, setTimeline] = useState<StreamTimelineItem[]>([]);
   const [error, setError] = useState<string | null>(null);
 
+  const [jobs, setJobs] = useState<JobSummary[]>([]);
+  const [jobsLoading, setJobsLoading] = useState(false);
+  const [editTarget, setEditTarget] = useState<{
+    jobId: string;
+    iter: number;
+  } | null>(null);
+
   const [result, setResult] = useState<GenerationResult | null>(null);
   const [selectedIter, setSelectedIter] = useState<number>(1);
   const [activeTab, setActiveTab] = useState<"3d" | "multiview" | "code">("3d");
@@ -97,6 +136,20 @@ export default function App() {
     setTimeline((prev) => [...prev, { id, label, tone, elapsed_s }]);
   };
 
+  const fetchJobs = useCallback(async () => {
+    setJobsLoading(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/jobs?limit=30`);
+      if (!res.ok) return;
+      const data = (await res.json()) as JobSummary[];
+      setJobs(data);
+    } catch {
+      // Health pill already reports backend outages
+    } finally {
+      setJobsLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     fetch(`${API_BASE}/api/health`)
       .then((res) => {
@@ -109,10 +162,12 @@ export default function App() {
       })
       .catch(() => setHealthError(true));
 
+    void fetchJobs();
+
     return () => {
       abortRef.current?.abort();
     };
-  }, []);
+  }, [fetchJobs]);
 
   useEffect(() => {
     if (!isGenerating) {
@@ -128,6 +183,35 @@ export default function App() {
 
   const handleCancel = () => {
     abortRef.current?.abort();
+  };
+
+  const handleLoadJob = async (jobId: string) => {
+    setError(null);
+    setTimeline([]);
+    setStreamStatus(null);
+    setEditTarget(null);
+    try {
+      const res = await fetch(`${API_BASE}/api/jobs/${jobId}`);
+      if (!res.ok) {
+        const body = await res.text();
+        throw new Error(`HTTP ${res.status}: ${body.slice(0, 180)}`);
+      }
+      const data = (await res.json()) as GenerationResult;
+      setResult(data);
+      setSelectedIter(data.iterations_used || 1);
+      setActiveTab(data.stl_path ? "3d" : "code");
+    } catch (err) {
+      setError((err as Error).message || `Failed to load job ${jobId}.`);
+    }
+  };
+
+  const handleStartEdit = () => {
+    if (!result || !result.final_code) return;
+    const summary = jobs.find((j) => j.job_id === result.job_id);
+    const iter = summary?.latest_iter || result.iterations_used || 1;
+    setEditTarget({ jobId: result.job_id, iter });
+    setPrompt("");
+    setError(null);
   };
 
   const handleGenerate = async () => {
@@ -146,7 +230,6 @@ export default function App() {
     setStreamStatus("Connecting to stream…");
     nextTimelineIdRef.current = 1;
 
-    // Local refs avoid stale React state closures across SSE frames
     const iterMultiviews = new Map<number, string | null>();
     let lastDims: Record<string, number> | null = null;
     let hasCompiledStl = false;
@@ -164,10 +247,16 @@ export default function App() {
             step_path: null,
             multiview_path: null,
             logs: [],
+            parent_job_id: ev.parent_job_id ?? null,
           });
           setSelectedIter(1);
           setStreamStatus(`Job ${ev.job_id} started (max ${ev.max_iters} iters)`);
-          pushTimeline(`Job ${ev.job_id} started`, "info");
+          pushTimeline(
+            ev.parent_job_id
+              ? `Job ${ev.job_id} started (editing ${ev.parent_job_id})`
+              : `Job ${ev.job_id} started`,
+            "info"
+          );
           break;
 
         case "iter_started":
@@ -293,10 +382,12 @@ export default function App() {
           setSelectedIter(ev.result.iterations_used || 1);
           setActiveTab(ev.result.stl_path ? "3d" : "code");
           setStreamStatus(null);
+          setEditTarget(null);
           pushTimeline(
             ev.result.passed ? "Completed — PASSED" : "Completed — max iterations reached",
             ev.result.passed ? "ok" : "warn"
           );
+          void fetchJobs();
           break;
 
         case "job_error":
@@ -304,6 +395,7 @@ export default function App() {
           setError(ev.error);
           setStreamStatus(null);
           pushTimeline(`Job failed: ${ev.error}`, "fail");
+          void fetchJobs();
           break;
       }
     };
@@ -314,6 +406,10 @@ export default function App() {
       form.append("max_iterations", String(maxIterations));
       if (sketchFile) {
         form.append("sketch", sketchFile);
+      }
+      if (editTarget) {
+        form.append("base_job_id", editTarget.jobId);
+        form.append("base_iteration", String(editTarget.iter));
       }
 
       const res = await fetch(`${API_BASE}/api/generate/stream`, {
@@ -372,51 +468,6 @@ export default function App() {
     }
   };
 
-  const handleLoadSample = async () => {
-    setError(null);
-    setTimeline([]);
-    setStreamStatus(null);
-    try {
-      const base = `${API_BASE}/api/artifacts/8b04f420/iter_1`;
-      const [metaRes, codeRes] = await Promise.all([
-        fetch(`${base}/result.json`),
-        fetch(`${base}/part.py`),
-      ]);
-      if (!metaRes.ok || !codeRes.ok) {
-        throw new Error(
-          "Sample job 8b04f420 not found on backend. Confirm FastAPI is running."
-        );
-      }
-      const meta = (await metaRes.json()) as {
-        dimensions_mm?: Record<string, number>;
-      };
-      const code = await codeRes.text();
-
-      setResult({
-        job_id: "8b04f420",
-        passed: true,
-        iterations_used: 1,
-        final_code: code,
-        stl_path: `${base}/output.stl`,
-        step_path: `${base}/output.step`,
-        multiview_path: `${base}/multiview.png`,
-        logs: [
-          {
-            iteration: 1,
-            status: "PASSED",
-            dimensions_mm: meta.dimensions_mm ?? { x: 60, y: 30, z: 50 },
-            feedback: "Loaded verified sample artifact (job 8b04f420).",
-            multiview_path: `${base}/multiview.png`,
-          },
-        ],
-      });
-      setSelectedIter(1);
-      setActiveTab("3d");
-    } catch (err) {
-      setError((err as Error).message || "Failed to load sample.");
-    }
-  };
-
   const handleCopyCode = async () => {
     if (!result?.final_code) return;
     await navigator.clipboard.writeText(result.final_code);
@@ -433,6 +484,34 @@ export default function App() {
   const activeStlUrl = result?.stl_path ? `${API_BASE}${result.stl_path}` : null;
   const activeStepUrl = result?.step_path ? `${API_BASE}${result.step_path}` : null;
 
+  const hasLegacyCompiledOnly =
+    Boolean(result) &&
+    !result?.passed &&
+    !isGenerating &&
+    !error &&
+    result?.logs.some((l) => l.status === "COMPILED");
+  const resultLogs = result?.logs ?? [];
+  const hasHardErrorOnly =
+  Boolean(result) &&
+  !result?.passed &&
+  !isGenerating &&
+  !error &&
+  resultLogs.length > 0 &&
+  resultLogs.every(
+    (l) => l.status === "COMPILE_ERROR" || l.status === "GEOMETRY_ERROR"
+  );
+  const headerBadge = result?.passed
+    ? { cls: "badge-pass", text: "PASSED" }
+    : isGenerating
+      ? { cls: "badge-warn", text: "RUNNING" }
+      : error
+        ? { cls: "badge-fail", text: "ERROR" }
+        : hasLegacyCompiledOnly
+          ? { cls: "badge-info", text: "COMPILED" }
+          : hasHardErrorOnly
+            ? { cls: "badge-fail", text: "FAILED" }
+            : { cls: "badge-fail", text: "MAX ITERS REACHED" };
+
   return (
     <div className="app">
       <header className="topbar">
@@ -448,7 +527,7 @@ export default function App() {
           <button
             type="button"
             className="btn-secondary"
-            onClick={() => void handleLoadSample()}
+            onClick={() => void handleLoadJob("8b04f420")}
             disabled={isGenerating}
           >
             Load Sample (8b04f420)
@@ -475,7 +554,7 @@ export default function App() {
           <div className="field">
             <div className="field-header">
               <label className="label" htmlFor="prompt-input">
-                CAD Specification
+                {editTarget ? "Requested Modification" : "CAD Specification"}
               </label>
               <div className="presets">
                 {PRESETS.map((p) => (
@@ -483,19 +562,46 @@ export default function App() {
                     key={p.label}
                     type="button"
                     className="chip"
-                    onClick={() => setPrompt(p.text)}
+                    onClick={() => {
+                      setEditTarget(null);
+                      setPrompt(p.text);
+                    }}
+                    disabled={isGenerating}
                   >
                     {p.label}
                   </button>
                 ))}
               </div>
             </div>
+
+            {editTarget && (
+              <div className="edit-banner">
+                <span>
+                  <Pencil size={12} /> Editing job{" "}
+                  <code>{editTarget.jobId}</code> (iter {editTarget.iter})
+                </span>
+                <button
+                  type="button"
+                  className="btn-icon"
+                  onClick={() => setEditTarget(null)}
+                  disabled={isGenerating}
+                  title="Cancel edit mode"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            )}
+
             <textarea
               id="prompt-input"
               rows={5}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
-              placeholder="Describe exact millimeter dimensions, holes, cutouts, and fillets..."
+              placeholder={
+                editTarget
+                  ? "Describe the change (e.g., widen mounting holes to 8mm, increase base thickness to 10mm)..."
+                  : "Describe exact millimeter dimensions, holes, cutouts, and fillets..."
+              }
             />
           </div>
 
@@ -531,7 +637,7 @@ export default function App() {
               ) : (
                 <>
                   <Sparkles size={16} />
-                  Generate 3D CAD
+                  {editTarget ? "Apply Edit" : "Generate 3D CAD"}
                 </>
               )}
             </button>
@@ -582,22 +688,27 @@ export default function App() {
               <div className="logs-header">
                 <span className="label">
                   Job <code>{result.job_id}</code> · {result.iterations_used} iter
+                  {result.parent_job_id && (
+                    <span className="parent-tag">
+                      {" "}
+                      (from {result.parent_job_id})
+                    </span>
+                  )}
                 </span>
-                <span
-                  className={`badge ${
-                    result.passed
-                      ? "badge-pass"
-                      : isGenerating
-                        ? "badge-warn"
-                        : "badge-fail"
-                  }`}
-                >
-                  {result.passed
-                    ? "PASSED"
-                    : isGenerating
-                      ? "RUNNING"
-                      : "MAX ITERS REACHED"}
-                </span>
+                <div className="logs-actions">
+                  {result.final_code && !isGenerating && (
+                    <button
+                      type="button"
+                      className="btn-edit"
+                      onClick={handleStartEdit}
+                    >
+                      <Pencil size={12} /> Edit Part
+                    </button>
+                  )}
+                  <span className={`badge ${headerBadge.cls}`}>
+                    {headerBadge.text}
+                  </span>
+                </div>
               </div>
 
               <div className="logs-list">
@@ -630,6 +741,66 @@ export default function App() {
               </div>
             </div>
           )}
+
+          <div className="history-panel">
+            <div className="history-header">
+              <span className="label">
+                <History size={13} /> Job History ({jobs.length})
+              </span>
+              <button
+                type="button"
+                className="btn-icon"
+                onClick={() => void fetchJobs()}
+                disabled={jobsLoading || isGenerating}
+                title="Refresh job history"
+              >
+                <RefreshCw size={13} className={jobsLoading ? "spin" : ""} />
+              </button>
+            </div>
+
+            {jobs.length === 0 ? (
+              <p className="history-empty">No saved runs found under artifacts/.</p>
+            ) : (
+              <div className="history-list">
+                {jobs.map((job) => {
+                  const badge = jobBadgeMeta(job.status);
+                  const isActive = result?.job_id === job.job_id;
+                  return (
+                    <button
+                      key={job.job_id}
+                      type="button"
+                      className={`history-item ${isActive ? "active" : ""}`}
+                      onClick={() => void handleLoadJob(job.job_id)}
+                      disabled={isGenerating}
+                    >
+                      <div className="history-item-top">
+                        <code>{job.job_id}</code>
+                        <span className={`badge ${badge.cls}`}>{badge.label}</span>
+                      </div>
+                      <div className="history-item-meta">
+                        <span>{job.latest_iter} iter</span>
+                        {job.dimensions_mm && (
+                          <span>
+                            {job.dimensions_mm.x}×{job.dimensions_mm.y}×
+                            {job.dimensions_mm.z}
+                          </span>
+                        )}
+                        <span>{formatShortTime(job.created_at)}</span>
+                      </div>
+                      {job.prompt && (
+                        <p className="history-item-prompt">{job.prompt}</p>
+                      )}
+                      {job.parent_job_id && (
+                        <span className="history-parent">
+                          Edited from {job.parent_job_id}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </section>
 
         <section className="panel panel-right">

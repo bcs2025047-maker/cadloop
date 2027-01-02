@@ -3,6 +3,7 @@ import subprocess
 import time
 import uuid
 from collections.abc import Callable
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,11 @@ EventCallback = Callable[[dict[str, Any]], None]
 def _emit(on_event: EventCallback | None, event: dict[str, Any]) -> None:
     if on_event is not None:
         on_event(event)
+
+
+def _save_job_meta(job_dir: Path, result: GenerationResult) -> None:
+    meta_path = job_dir / "meta.json"
+    meta_path.write_text(result.model_dump_json(indent=2), encoding="utf-8")
 
 
 class CadOrchestrator:
@@ -56,10 +62,13 @@ class CadOrchestrator:
         sketch_path: Path | None = None,
         max_iterations: int | None = None,
         on_event: EventCallback | None = None,
+        base_code: str | None = None,
+        parent_job_id: str | None = None,
     ) -> GenerationResult:
         job_id = uuid.uuid4().hex[:8]
         job_dir = settings.artifacts_dir / f"job_{job_id}"
         job_dir.mkdir(parents=True, exist_ok=True)
+        created_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
         max_iters = max_iterations or settings.max_iterations
         logs: list[IterationLog] = []
@@ -73,6 +82,7 @@ class CadOrchestrator:
                 "type": "job_started",
                 "job_id": job_id,
                 "max_iters": max_iters,
+                "parent_job_id": parent_job_id,
             },
         )
 
@@ -81,6 +91,13 @@ class CadOrchestrator:
             iter_dir = job_dir / f"iter_{i}"
             iter_dir.mkdir(parents=True, exist_ok=True)
 
+            if i == 1 and base_code:
+                iter_msg = f"Applying edit to job {parent_job_id or 'base'}..."
+            elif i == 1:
+                iter_msg = "Generating initial CadQuery script..."
+            else:
+                iter_msg = "Repairing CadQuery script from previous feedback..."
+
             _emit(
                 on_event,
                 {
@@ -88,16 +105,20 @@ class CadOrchestrator:
                     "job_id": job_id,
                     "iter": i,
                     "max_iters": max_iters,
-                    "message": (
-                        "Generating initial CadQuery script..."
-                        if i == 1
-                        else "Repairing CadQuery script from previous feedback..."
-                    ),
+                    "message": iter_msg,
                 },
             )
 
-            # 1. Coder VLM generates or repairs CadQuery code
-            if i == 1:
+            # 1. Coder VLM generates, edits, or repairs CadQuery code
+            if i == 1 and base_code:
+                coder_prompt = (
+                    "Modify this existing CadQuery script according to the user's request.\n\n"
+                    f"Existing CadQuery code:\n```python\n{base_code}\n```\n\n"
+                    f"Requested modification:\n{prompt}\n\n"
+                    "Preserve all unchanged features and dimensions unless they conflict with "
+                    "the request. Return the complete updated CadQuery script."
+                )
+            elif i == 1:
                 coder_prompt = f"Design this 3D CAD part:\n{prompt}"
             else:
                 coder_prompt = (
@@ -258,7 +279,7 @@ class CadOrchestrator:
                         multiview_path=final_png,
                     )
                 )
-                return GenerationResult(
+                result = GenerationResult(
                     job_id=job_id,
                     passed=True,
                     iterations_used=i,
@@ -267,7 +288,12 @@ class CadOrchestrator:
                     step_path=final_step,
                     multiview_path=final_png,
                     logs=logs,
+                    prompt=prompt,
+                    parent_job_id=parent_job_id,
+                    created_at=created_at,
                 )
+                _save_job_meta(job_dir, result)
+                return result
 
             defects = "; ".join(verdict.visual_defects)
             print(f"[Job {job_id}] Critic FAIL: {defects}")
@@ -284,7 +310,7 @@ class CadOrchestrator:
                 )
             )
 
-        return GenerationResult(
+        result = GenerationResult(
             job_id=job_id,
             passed=False,
             iterations_used=max_iters,
@@ -293,4 +319,9 @@ class CadOrchestrator:
             step_path=final_step,
             multiview_path=final_png,
             logs=logs,
+            prompt=prompt,
+            parent_job_id=parent_job_id,
+            created_at=created_at,
         )
+        _save_job_meta(job_dir, result)
+        return result
