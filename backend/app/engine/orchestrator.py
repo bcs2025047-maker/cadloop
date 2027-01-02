@@ -47,14 +47,34 @@ class CadOrchestrator:
             "--timeout",
             str(settings.sandbox_timeout_sec),
         ]
-        proc = subprocess.run(cmd, capture_output=True, text=True)
         result_file = iter_dir / "result.json"
-        if result_file.exists():
-            return json.loads(result_file.read_text(encoding="utf-8"))
-        return {
-            "status": "COMPILE_ERROR",
-            "error": (proc.stderr or proc.stdout or "Sandbox failed without result.json")[-1500:],
-        }
+        last_err = ""
+        for attempt in range(2):
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            if result_file.exists():
+                return json.loads(result_file.read_text(encoding="utf-8"))
+
+            raw_out = (proc.stderr or proc.stdout or "").strip()
+            last_err = (
+                f"Sandbox exited with code {proc.returncode} without result.json."
+                + (f"\n{raw_out[-1400:]}" if raw_out else " (no stdout/stderr)")
+            )
+            err_lower = raw_out.lower()
+            if any(
+                marker in err_lower
+                for marker in (
+                    "dockerdesktoplinuxengine",
+                    "cannot connect to the docker daemon",
+                    "is the docker daemon running",
+                )
+            ):
+                return {"status": "INFRA_ERROR", "error": last_err}
+
+            if attempt == 0:
+                print(f"[Sandbox] {last_err} Retrying once in 1s...")
+                time.sleep(1.0)
+
+        return {"status": "COMPILE_ERROR", "error": last_err}
 
     def generate(
         self,
@@ -168,7 +188,11 @@ class CadOrchestrator:
             sandbox_res = self._run_sandbox(iter_dir)
             sandbox_elapsed = round(time.perf_counter() - t0, 1)
             status = sandbox_res.get("status", "COMPILE_ERROR")
-
+            if status == "INFRA_ERROR":
+                raise RuntimeError(
+                    f"Docker sandbox is unavailable (is Docker Desktop running?): "
+                    f"{sandbox_res.get('error', '')[:300]}"
+                )
             if status == "COMPILE_ERROR":
                 err = sandbox_res.get("error", "Unknown error")
                 print(f"[Job {job_id}] Compile Error: {err[:200]}")
